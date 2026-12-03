@@ -20,3 +20,7 @@ Source of the DLong MedTech, Inc. website, published with GitHub Pages from the 
 ## Content
 
 The page text is taken from the former dlongmedtech.com site. Two deliberate differences: on the home page, the "Vascular Simulation Technology" item uses the Technology Platform page's sentence for the same item, because the old home page had template placeholder text there; and the old contact form is replaced by the email address and phone number, because a static site cannot receive form submissions.
+
+## Domain
+
+dlongmed.com is registered at Squarespace Domains. Its website records point to GitHub Pages: four A and four AAAA records for `@`, and `www` as a CNAME to `dlongmed.github.io`. `src/assets/CNAME` keeps the custom domain set on every build. The mail records (Google Workspace MX, SPF, DKIM, DMARC) and the verification TXT records in the same DNS zone belong to other services and must stay as they are.

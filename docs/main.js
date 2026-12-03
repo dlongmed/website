@@ -188,6 +188,21 @@
     start();
   }
 
+  /* ---------- home hero: rendered balloon treatment loop ---------- */
+  const video = document.querySelector('video.hero-video');
+  if (video) {
+    if (reduce) {
+      video.poster = video.dataset.still;
+    } else {
+      const play = () => { const p = video.play(); if (p) p.catch(() => {}); };
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver(([e]) => { if (e.isIntersecting) play(); else video.pause(); }).observe(video);
+      } else {
+        play();
+      }
+    }
+  }
+
   /* ---------- mobile menu ---------- */
   const toggle = document.querySelector('.menu-toggle');
   if (toggle) {

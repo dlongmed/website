@@ -9,6 +9,7 @@ Source of the DLong MedTech, Inc. website, published with GitHub Pages from the 
 - `src/assets/` – stylesheet, script and images, copied to `docs/` unchanged.
 - `build.mjs` – wraps each page in the shared head, header and footer and writes `docs/`.
 - `docs/` – generated output. Do not edit it by hand.
+- `render/` – the Blender scene and the encode script behind the loop at the top of the home page; its finished files are in `src/assets/video/`. See `render/README.md`.
 
 ## Changing the site
 

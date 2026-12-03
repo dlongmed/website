@@ -1,1 +1,4 @@
 .DS_Store
+# Rendered frames and encoded test output of the home page loop: large, rebuilt by render/vessel.py and render/encode.sh
+render/frames/
+render/out/

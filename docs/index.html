@@ -36,7 +36,10 @@
 <main id="main">
 
 <section class="hero" id="top">
-  <canvas class="vessel" aria-hidden="true"></canvas>
+  <video class="hero-video" muted loop playsinline preload="none" poster="video/vessel-poster.jpg" data-still="video/vessel-still.jpg" aria-hidden="true">
+    <source src="video/vessel-720.mp4" type="video/mp4" media="(max-width: 760px)">
+    <source src="video/vessel-1080.mp4" type="video/mp4">
+  </video>
   <div class="hero-fade" aria-hidden="true"></div>
   <div class="wrap hero-inner">
     <p class="eyebrow">Tustin, California &middot; Founded 2024</p>

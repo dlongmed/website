@@ -2,6 +2,7 @@
 // src/pages/*.html hold each page's main content; the shared head, header and footer
 // are written here once. src/assets/ is copied as is. Run: node build.mjs
 import { readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync, cpSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +18,12 @@ const NAV = [
   ['news.html', 'News'],
   ['contact-us.html', 'Contact Us'],
 ];
+
+// The stylesheet and script addresses carry a hash of the file, so a browser never pairs a
+// newly published page with an older copy of either that it still has in its cache.
+const stamped = (name) => `${name}?v=${createHash('sha256').update(readFileSync(join(src, 'assets', name))).digest('hex').slice(0, 10)}`;
+const CSS = stamped('styles.css');
+const JS = stamped('main.js');
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 const current = (file, href) => (file === href ? ' aria-current="page"' : '');
@@ -55,7 +62,7 @@ function render(file, meta, body) {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="${CSS}">
 </head>
 <body>
 
@@ -96,7 +103,7 @@ ${footerNav(file)}
   </div>
 </footer>
 
-<script src="main.js" defer></script>
+<script src="${JS}" defer></script>
 
 </body>
 </html>

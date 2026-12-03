@@ -19,8 +19,8 @@ const NAV = [
   ['contact-us.html', 'Contact Us'],
 ];
 
-// The stylesheet and script addresses carry a hash of the file, so a browser never pairs a
-// newly published page with an older copy of either that it still has in its cache.
+// The stylesheet, script and hero video addresses carry a hash of the file, so a browser never pairs a
+// newly published page with an older copy of one of them that it still has in its cache.
 const stamped = (name) => `${name}?v=${createHash('sha256').update(readFileSync(join(src, 'assets', name))).digest('hex').slice(0, 10)}`;
 const CSS = stamped('styles.css');
 const JS = stamped('main.js');
@@ -49,6 +49,7 @@ function render(file, meta, body) {
     .replace(/@@backdrop/g, partials.backdrop)
     .replace(/@@contact/g, partials.contact)
     .replace(/@@crumbs/g, crumbs(file))
+    .replace(/"(video\/[^"?]+\.\w+)"/g, (_, name) => `"${stamped(name)}"`)
     .trim();
   return `<!DOCTYPE html>
 <html lang="en">

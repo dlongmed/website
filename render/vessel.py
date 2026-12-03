@@ -1,18 +1,23 @@
 """Photoreal drug-coated balloon loop for the DLong MedTech homepage hero.
 
-Builds a cut-open artery with an eccentric plaque, a guidewire and a drug-coated balloon
-catheter, then renders the loop frame by frame with Cycles. The loop is seamless: at the first
-and last frame the balloon is out of view, the wall is at rest and no drug is left on it.
+Builds a cut-open artery narrowed by plaque, a guidewire and a drug-coated balloon catheter,
+then renders the loop frame by frame with Cycles.
 
-The look: the wall yields to the inflated balloon and recoils, the coating comes off the
-balloon in patches and stays on the wall as a film with crystals, blood cells stop while the
-balloon blocks the lumen and are motion blurred, platelets drift as out-of-focus specks, light
-falls off along the vessel and shines through the tissue, and the focus is pulled between the
-wall and the balloon.
+The story: before treatment the lumen is narrow, blood cells crowd in front of the narrowing
+and few get through. The balloon is advanced across it and inflated: the plaque is pressed
+back and the coating goes over to the wall. The balloon is deflated and withdrawn: the lumen
+stays open, the blood runs freely, and the drug moves from the surface into the wall.
+
+The loop does not return to its start by itself. The first PRE seconds of frames show the
+untreated vessel before the loop begins, and encode.sh dissolves the end of the loop into
+them. The camera moves with the period of the loop, so the vessel stands still in that
+dissolve.
+
+Frame n shows the time n / 24 - PRE seconds; the whole render is frames 0 to 311.
 
 Run (Blender 5.x):
   blender -b --factory-startup -P render/vessel.py -- --out DIR \
-      [--frames 0-239 | a,b,c] [--res 1920x1080] [--samples 128]
+      [--frames 0-311 | a,b,c] [--res 1920x1080] [--samples 128] [--device METAL|OPTIX|CUDA]
 """
 import bpy
 import math
@@ -51,14 +56,28 @@ OUT = arg('--out', '/tmp/vessel')
 RES = [int(v) for v in arg('--res', '1920x1080').split('x')]
 SAMPLES = int(arg('--samples', '128'))
 FRAMES = parse_frames(arg('--frames', '0'))
+DEVICE = arg('--device', 'METAL' if sys.platform == 'darwin' else 'OPTIX')
 FPS = 24
-DUR = 10.0
+DUR = 12.0           # length of the loop, seconds
+PRE = 1.0            # seconds rendered ahead of the loop, for the dissolve at its end
+
+# Timeline of the loop, seconds.
+T_ADV = (0.6, 3.0)   # the catheter is advanced until the balloon lies across the narrowing
+T_INF = (3.0, 4.1)   # inflation
+T_GIVE = (4.2, 5.7)  # the coating goes over to the wall
+T_DEF = (6.0, 6.8)   # deflation
+T_OUT = (6.9, 8.9)   # the catheter is withdrawn
+T_THIN = (6.9, 9.6)  # the layer on the wall thins out ...
+T_SOAK = (6.4, 9.0)  # ... as the tissue under it takes the drug up; from then on the drug spreads deeper
 
 # Vessel geometry (scene units; outer radius of the healthy artery = 1).
 X0, X1 = -15.0, 15.0
-X_LES = 1.0          # lesion centre along the vessel
-SIG = 0.95           # lesion half-width
-A_PL = 0.34          # plaque thickness at the lesion's back wall
+X_BAL = 1.0                       # where the balloon is inflated; the picture is framed on it
+X_LES = farg('--xles', '1.2')     # centre of the narrowing
+SIG = farg('--sig', '0.75')       # its half-length
+A_PL = farg('--plaque', '0.54')   # plaque thickness at the back wall
+C_PL = farg('--ring', '0.55')     # share of that thickness that runs all the way round the lumen
+OFF_AMP = A_PL * (1 - C_PL) / 2   # how far the plaque pushes the middle of the lumen towards the open side
 R_IN, R_OUT = 0.78, 1.0
 TH_C = math.radians(70)          # direction of the cut opening (towards the camera)
 CUT_HALF = math.radians(78)
@@ -67,20 +86,24 @@ TH_BACK = TH_C + math.pi
 # Balloon catheter.
 LW, CONE, NECK = 2.3, 0.8, 0.14
 R_NECK, R_FOLD = 0.068, 0.15
-R_INF = farg('--rinf', '0.72')   # inflated radius: close to the healthy lumen, so the wall has to yield
+R_INF = farg('--rinf', '0.78')   # inflated radius: the healthy lumen, so the balloon lies against the wall all along
+KEEP = farg('--keep', '0.88')    # share of the widening that stays when the balloon is gone
 RECENTER = 0.6                   # how far the inflated balloon pulls its axis back to the vessel centre
 SKIN = 0.004                     # gap kept between balloon and wall
 SOFT = 0.012                     # softness of the contact onset
-BULGE = 0.55                     # share of the inward push that shows on the outer wall
+BULGE = farg('--bulge', '0.38')  # share of the inward push that shows on the outer wall; the rest squeezes the plaque
 L_HALF = LW / 2 + CONE + NECK
 TIP = 0.34
 
 # Blood.
 R_RBC = farg('--rbc', '0.05')    # red cell radius (enlarged, as in medical illustration)
-N_RBC = int(arg('--cells', '420'))
+N_RBC = int(arg('--cells', '520'))
 N_PLT = int(arg('--platelets', '150'))
-FLOW = int(arg('--flow', '1'))   # whole passes of the slow wall lanes per loop
-ZL, ZW = LW / 2 + CONE, 2.6      # cells are pushed out of ZL around the balloon into the next ZW
+V_BEFORE = farg('--vbefore', '0.5')   # how fast the stream moves before treatment, scene units a second
+V_AFTER = farg('--vafter', '3.4')     # and after it
+JAM = farg('--jam', '3.6')            # before treatment: how many times closer the cells are in front of the narrowing
+SPARSE = farg('--sparse', '0.3')      # and how thin the stream is beyond it
+ZL, ZW = LW / 2 + CONE, 3.6      # cells are pushed out of ZL around the balloon into the next ZW
 
 # Camera. The picture is framed for the home page: the text column is on the left, so the lens is
 # shifted until the coated balloon body starts 57% in from the left edge and ends inside the right edge.
@@ -128,8 +151,24 @@ def g(x):
     return math.exp(-((x - X_LES) / SIG) ** 2)
 
 
+def smooth_np(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def frames_np(x):
+    """center(x) and its frame for an array of stations: the same as center() and pframe(center, x)."""
+    C = np.stack([x, 0.35 * np.sin(0.21 * x + 0.4), 0.22 * np.sin(0.14 * x - 0.3)], axis=1)
+    T = np.stack([np.ones_like(x), 0.35 * 0.21 * np.cos(0.21 * x + 0.4), 0.22 * 0.14 * np.cos(0.14 * x - 0.3)], axis=1)
+    T /= np.linalg.norm(T, axis=1)[:, None]
+    N = np.array((0.0, 0.0, 1.0)) - T[:, 2:3] * T
+    N /= np.linalg.norm(N, axis=1)[:, None]
+    return C, T, N, np.cross(T, N)
+
+
 def plaque(x, th):
-    base = A_PL * g(x) * (1 + math.cos(th - TH_BACK)) / 2
+    """Plaque thickness: a ring all round the lumen, thickest at the back wall."""
+    base = A_PL * g(x) * (C_PL + (1 - C_PL) * (1 + math.cos(th - TH_BACK)) / 2)
     if base < 1e-5:
         return 0.0
     n = noise.noise(Vector((x * 2.2, math.cos(th) * 1.6, math.sin(th) * 1.6)))
@@ -156,7 +195,7 @@ def cut_range(x):
 def cpath(x):
     """Catheter axis: follows the lumen, pushed towards the open side by the plaque."""
     T, N, B = pframe(center, x)
-    return center(x) + (A_PL / 2) * g(x) * STATE['off'] * dvec(N, B, TH_C)
+    return center(x) + OFF_AMP * g(x) * STATE['off'] * dvec(N, B, TH_C)
 
 
 # ---------------------------------------------------------------- materials
@@ -337,44 +376,77 @@ def mat_outer():
     return m
 
 
+DRUG_GLOW = (0.45, 0.78, 1.0)    # the drug is shown cool and faintly luminous, apart from the warm tissue and plaque
+SOAK_MIX = farg('--soakmix', '0.34')    # how pale the drug makes the lumen surface at its most
+SOAK_CUT = farg('--soakcut', '0.5')     # and the cut through the wall
+SOAK_GLOW = farg('--soakglow', '0.14')
+
+
 def mat_inner():
-    """Lumen surface: wet intima, lipid-rich plaque, and the drug film the balloon leaves behind."""
+    """Lumen surface: wet intima, lipid-rich plaque, the drug layer the balloon leaves on it, and the
+    tissue the drug has moved into.
+
+    FILM is how much of the coating has come over from the balloon, THIN how much of that layer has
+    gone on into the wall, SOAK how much drug the tissue at the surface holds.
+    """
     m, nt, out = new_mat('intima')
     intima = principled(nt, rough=0.3, sss=1.0, sss_r=(1.0, 0.2, 0.1), sss_s=SSS, coat=1.0, coat_r=0.035)
     plq = principled(nt, rough=0.36, sss=1.0, sss_r=(1.0, 0.62, 0.3), sss_s=SSS * 0.55, coat=0.9, coat_r=0.06)
-    film = principled(nt, base=(0.78, 0.8, 0.83), rough=0.6, sss=0.5, sss_r=(1.0, 0.9, 0.8), sss_s=0.03)
+    film = principled(nt, base=(0.9, 0.93, 0.97), rough=0.55, sss=0.4, sss_r=(0.9, 0.95, 1.0), sss_s=0.03,
+                      em=DRUG_GLOW, em_s=farg('--filmglow', '0.1'))
+    soaked = principled(nt, base=(0.6, 0.82, 1.0), rough=0.3, sss=1.0, sss_r=(0.6, 0.85, 1.0), sss_s=SSS * 0.7,
+                        coat=1.0, coat_r=0.04, em=DRUG_GLOW, em_s=SOAK_GLOW)
 
-    nt.links.new(ramp2(nt, obj_noise(nt, 3.5, 6, 0.6), (0.6, 0.37, 0.14), (0.93, 0.77, 0.5)), plq.inputs['Base Color'])
+    nt.links.new(ramp2(nt, obj_noise(nt, 3.5, 6, 0.6), (0.5, 0.26, 0.03), (0.82, 0.5, 0.08)), plq.inputs['Base Color'])
     icol = ramp2(nt, obj_noise(nt, 3.0, 6, 0.6), (0.4, 0.04, 0.045), (0.7, 0.15, 0.13))
     nt.links.new(vein_shade(nt, icol, 5.0, 0.008, 0.35), intima.inputs['Base Color'])
 
     pebble = obj_noise(nt, 55, 6, 0.6)
-    wet(nt, intima, bump(nt, stretched_noise(nt, 6, 0.12, 3, 0.5), 0.4, 0.035), pebble, 0.25, 0.006)
+    fold = bump(nt, stretched_noise(nt, 6, 0.12, 3, 0.5), 0.4, 0.035)
+    wet(nt, intima, fold, pebble, 0.25, 0.006)
+    wet(nt, soaked, fold, pebble, 0.25, 0.006)
     wet(nt, plq, bump(nt, obj_noise(nt, 7, 3, 0.5), 0.6, 0.05), pebble, 0.35, 0.008)
 
     ragged = math_node(nt, 'ADD', attr(nt, 'plq'),
                        math_node(nt, 'MULTIPLY', math_node(nt, 'SUBTRACT', obj_noise(nt, 9, 4, 0.55), 0.5), 0.3))
     tissue = mix_shader(nt, map_range(nt, ragged, 0.12, 0.5), intima.outputs[0], plq.outputs[0])
 
-    # Patches of coating appear where the balloon pressed as FILM rises, and thin out as it falls.
+    # The drug in the tissue: a pale, cool blush that grows where the balloon pressed, unevenly.
+    # 'drug' is where the balloon pressed; its border is made ragged here.
+    drug = map_range(nt, math_node(nt, 'ADD', attr(nt, 'drug'),
+                                   math_node(nt, 'MULTIPLY', math_node(nt, 'SUBTRACT', obj_noise(nt, 1.7, 5, 0.6), 0.5), 1.5)),
+                     0.2, 0.8, True)
+    uneven = math_node(nt, 'ADD', math_node(nt, 'MULTIPLY', map_range(nt, obj_noise(nt, 6, 4, 0.6), 0.25, 0.75), 0.4), 0.6)
+    blush = math_node(nt, 'MULTIPLY', math_node(nt, 'MULTIPLY', drug, value_node(nt, 'SOAK', 0.0)),
+                      math_node(nt, 'MULTIPLY', uneven, SOAK_MIX))
+    tissue = mix_shader(nt, blush, tissue, soaked.outputs[0])
+
+    # The layer on the surface: patches appear and join as FILM rises, and break up again as THIN rises.
     amount = value_node(nt, 'FILM', 0.0)
+    thin = value_node(nt, 'THIN', 0.0)
     patch = math_node(nt, 'ADD', math_node(nt, 'MULTIPLY', obj_noise(nt, 11, 6, 0.65), 0.7),
                       math_node(nt, 'MULTIPLY', obj_noise(nt, 70, 4, 0.6), 0.3))
-    thr = math_node(nt, 'SUBTRACT', 0.74, math_node(nt, 'MULTIPLY', amount, 0.25))
+    thr = math_node(nt, 'ADD', math_node(nt, 'SUBTRACT', 0.74, math_node(nt, 'MULTIPLY', amount, farg('--filmcover', '0.31'))),
+                    math_node(nt, 'MULTIPLY', thin, farg('--filmthin', '0.34')))
     cover = map_range(nt, patch, thr, math_node(nt, 'ADD', thr, 0.06), True)
     gate = math_node(nt, 'MULTIPLY', amount, 8.0, clamp=True)
-    mask = math_node(nt, 'MULTIPLY', math_node(nt, 'MULTIPLY', cover, attr(nt, 'drug')),
-                     math_node(nt, 'MULTIPLY', gate, 0.62))
+    veil = math_node(nt, 'SUBTRACT', farg('--filmmix', '0.8'), math_node(nt, 'MULTIPLY', thin, 0.4))
+    mask = math_node(nt, 'MULTIPLY', math_node(nt, 'MULTIPLY', cover, drug), math_node(nt, 'MULTIPLY', gate, veil))
     nt.links.new(bump(nt, obj_noise(nt, 120, 4, 0.6), 0.5, 0.004), film.inputs['Normal'])
     nt.links.new(mix_shader(nt, mask, tissue, film.outputs[0]), out.inputs['Surface'])
     return m
 
 
 def mat_cut():
+    """The cut through the wall: plaque, media and adventitia in layers. The drug shows as a pale zone that
+    is strongest at the lumen: SOAK is how much the tissue at the surface holds, FRONT how far into the
+    wall the zone reaches, as a share of the wall's thickness."""
     m, nt, out = new_mat('cut')
     p = principled(nt, rough=0.4, sss=1.0, sss_r=(1.0, 0.3, 0.16), sss_s=SSS * 0.7, coat=0.85, coat_r=0.07)
+    soaked = principled(nt, base=(0.6, 0.82, 1.0), rough=0.4, sss=1.0, sss_r=(0.6, 0.85, 1.0), sss_s=SSS * 0.6,
+                        coat=0.85, coat_r=0.07, em=DRUG_GLOW, em_s=SOAK_GLOW)
     ramp = nt.nodes.new('ShaderNodeValToRGB')
-    stops = [(0.0, (0.66, 0.46, 0.2)), (0.6, (0.82, 0.64, 0.38)), (0.636, (0.72, 0.4, 0.32)),
+    stops = [(0.0, (0.62, 0.36, 0.06)), (0.6, (0.8, 0.52, 0.14)), (0.636, (0.72, 0.4, 0.32)),
              (0.67, (0.58, 0.17, 0.15)), (0.71, (0.46, 0.075, 0.07)), (0.84, (0.44, 0.07, 0.065)),
              (0.9, (0.56, 0.2, 0.16)), (1.0, (0.52, 0.2, 0.15))]
     els = ramp.color_ramp.elements
@@ -393,8 +465,18 @@ def mat_cut():
     nt.links.new(ramp.outputs['Color'], sc.inputs[0])
     nt.links.new(math_node(nt, 'ADD', math_node(nt, 'MULTIPLY', mottle, 0.3), 0.82), sc.inputs['Scale'])
     nt.links.new(sc.outputs['Vector'], p.inputs['Base Color'])
-    wet(nt, p, bump(nt, stretched_noise(nt, 26, 0.25, 4, 0.6), 0.45, 0.012), obj_noise(nt, 70, 6, 0.6), 0.25, 0.004)
-    nt.links.new(p.outputs[0], out.inputs['Surface'])
+    relief = bump(nt, stretched_noise(nt, 26, 0.25, 4, 0.6), 0.45, 0.012)
+    micro = obj_noise(nt, 70, 6, 0.6)
+    wet(nt, p, relief, micro, 0.25, 0.004)
+    wet(nt, soaked, relief, micro, 0.25, 0.004)
+    # 'cdep' is 0 at the lumen and 1 at the outside of the wall, 'cdrug' the drug on the lumen surface at this rim.
+    deep = math_node(nt, 'ADD', attr(nt, 'cdep'),
+                     math_node(nt, 'MULTIPLY', math_node(nt, 'SUBTRACT', obj_noise(nt, 9, 4, 0.6), 0.5), 0.16))
+    ratio = math_node(nt, 'DIVIDE', deep, value_node(nt, 'FRONT', 0.1))
+    held = math_node(nt, 'EXPONENT', math_node(nt, 'MULTIPLY', math_node(nt, 'MULTIPLY', ratio, ratio), -1.0))
+    mask = math_node(nt, 'MULTIPLY', math_node(nt, 'MULTIPLY', held, attr(nt, 'cdrug')),
+                     math_node(nt, 'MULTIPLY', value_node(nt, 'SOAK', 0.0), SOAK_CUT), clamp=True)
+    nt.links.new(mix_shader(nt, mask, p.outputs[0], soaked.outputs[0]), out.inputs['Surface'])
     return m
 
 
@@ -533,21 +615,24 @@ def set_coords(ob, co):
 
 
 class Wall:
-    """Vessel wall kept as arrays, so it can yield to the balloon every frame."""
+    """Vessel wall kept as arrays, so it can yield to the balloon every frame and keep what it gave."""
     NX, M, K = 460, 120, 16
 
     def __init__(self, mats):
         NX, M, K = self.NX, self.M, self.K
         self.xs = np.linspace(X0, X1, NX)
+        self.dx = (X1 - X0) / (NX - 1)
         self.C = np.zeros((NX, 3))
         Nn, Bn = np.zeros((NX, 3)), np.zeros((NX, 3))
         TH = np.zeros((NX, M + 1))
+        self.TA, self.TB = np.zeros(NX), np.zeros(NX)
         self.RO, self.RI = np.zeros((NX, M + 1)), np.zeros((NX, M + 1))
         PL = np.zeros((NX, M + 1))
         for i, x in enumerate(self.xs):
             T, N, B = pframe(center, x)
             self.C[i], Nn[i], Bn[i] = center(x), N, B
             ta, tb = cut_range(x)
+            self.TA[i], self.TB[i] = ta, tb
             for j in range(M + 1):
                 th = ta + (tb - ta) * j / M
                 TH[i, j] = th
@@ -576,47 +661,75 @@ class Wall:
                 faces.append((E1(i, k), E1(i + 1, k), E1(i + 1, k + 1), E1(i, k + 1)))
                 mat_idx.append(2)
 
-        rest, _ = self.coords(X_LES, 0.0, 1.0)
+        self.RNOW = self.RI
+        rest = self.coords(np.zeros_like(self.RI))
         zero = np.zeros(nO)
         e_depth = [(self.RI[:, j, None] + (self.RO[:, j, None] - self.RI[:, j, None]) * self.kk - R_IN).ravel()
                    for j in (0, M)]
         depth = np.concatenate([(self.RO - R_IN).ravel(), (self.RI - R_IN).ravel()] + e_depth)
         plq = np.concatenate([zero, (PL / A_PL).ravel(), np.zeros(2 * nE)])
         # Where the fully inflated balloon presses: the drug stays there.
-        _, push = self.coords(X_LES, R_INF, 1.0 - RECENTER)
-        band = np.clip((0.86 * LW / 2 - np.abs(self.xs - X_LES)) / 0.22, 0.0, 1.0)
+        push = self.contact(X_BAL, R_INF, 1.0 - RECENTER)
+        band = np.clip((LW / 2 + 0.35 - np.abs(self.xs - X_BAL)) / 0.9, 0.0, 1.0)
         band = band * band * (3 - 2 * band)
-        drug = np.clip(push / 0.03, 0.0, 1.0) * band[:, None]
-        drug = np.concatenate([zero, drug.ravel(), np.zeros(2 * nE)])
-        me = make_mesh('wall', rest, faces, {'plq': plq, 'depth': depth, 'drug': drug})
+        pressed = np.clip(push / 0.03, 0.0, 1.0) * band[:, None]
+        drug = np.concatenate([zero, pressed.ravel(), np.zeros(2 * nE)])
+        # On the cut faces: how deep a point lies in the wall (0 at the lumen, 1 outside), and the drug at that rim.
+        cdep = np.concatenate([zero, zero] + [np.tile(self.kk.ravel(), NX)] * 2)
+        cdrug = np.concatenate([zero, zero] + [np.repeat(pressed[:, j], K + 1) for j in (0, M)])
+        me = make_mesh('wall', rest, faces, {'plq': plq, 'depth': depth, 'drug': drug, 'cdep': cdep, 'cdrug': cdrug})
         me.polygons.foreach_set('material_index', mat_idx)
         vec_attr(me, 'rest', rest)
         self.ob = add_obj('wall', me, mats, moving=True)
 
-    def coords(self, xc, rho, offk):
-        """Vertex positions with a balloon of radius rho centred at xc; returns (coords, push)."""
+    def contact(self, xc, rho, offk):
+        """How far a balloon of radius rho centred at xc pushes each point of the lumen surface outwards."""
         u = np.abs(self.xs - xc)
         a = LW / 2 + 0.08
         env = np.clip(1.0 - (u - a) / 0.75, 0.0, 1.0)
         env = env * env * (3 - 2 * env)
         rr = rho * env
-        off = (A_PL / 2) * self.G * offk
+        off = OFF_AMP * self.G * offk
         inside = rr[:, None] ** 2 - (off[:, None] ** 2) * self.SIN2
         rc = off[:, None] * self.COS + np.sqrt(np.maximum(inside, 0.0))
         push = SOFT * np.logaddexp(0.0, (rc + SKIN - self.RI) / SOFT)
         push[push < 1e-5] = 0.0
+        return push
+
+    def coords(self, push):
+        """Vertex positions with the lumen surface pushed outwards by push."""
         ri, ro = self.RI + push, self.RO + BULGE * push
         C = self.C[:, None, :]
         parts = [C + ro[..., None] * self.D, C + ri[..., None] * self.D]
         for j in (0, self.M):
             r = ri[:, j, None] + (ro[:, j, None] - ri[:, j, None]) * self.kk
             parts.append(C + r[..., None] * self.D[:, j, None, :])
-        return np.concatenate([p.reshape(-1, 3) for p in parts]), push
+        return np.concatenate([p.reshape(-1, 3) for p in parts])
 
-    def update(self, xc, rho, offk):
-        co, push = self.coords(xc, rho, offk)
-        set_coords(self.ob, co)
+    def update(self, xc, rho, offk, held=None):
+        """Yield to the balloon; 'held' is the widening an earlier inflation left behind."""
+        push = self.contact(xc, rho, offk)
+        if held is not None:
+            push = np.maximum(push, held)
+        self.RNOW = self.RI + push
+        set_coords(self.ob, self.coords(push))
         return push
+
+    def radius_at(self, x, th):
+        """Lumen radius as it is now, at stations x and angles th (arrays). In the cut opening the nearer rim counts."""
+        fi = np.clip((x - X0) / self.dx, 0.0, self.NX - 1.001)
+        i0 = fi.astype(int)
+        wi = fi - i0
+        span = self.TB[i0] - self.TA[i0]
+        d = np.mod(th - self.TA[i0], 2 * np.pi)
+        d = np.where(d <= span, d, np.where(d - span < 2 * np.pi - d, span, 0.0))
+        fj = np.clip(d / span * self.M, 0.0, self.M - 0.001)
+        j0 = fj.astype(int)
+        wj = fj - j0
+        R = self.RNOW
+        a = R[i0, j0] * (1 - wj) + R[i0, j0 + 1] * wj
+        b = R[i0 + 1, j0] * (1 - wj) + R[i0 + 1, j0 + 1] * wj
+        return a * (1 - wi) + b * wi
 
 
 def tube_coords(xa, xb, n, m, rfunc, cap_a=False, cap_b=False):
@@ -730,7 +843,7 @@ class Crystals:
         tri = [(0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5)]
         dx = (X1 - X0) / (wall.NX - 1)
         for _ in range(count):
-            x = X_LES + (rnd.random() * 2 - 1) * LW / 2 * 0.9
+            x = X_BAL + (rnd.random() * 2 - 1) * LW / 2 * 0.9
             i = int(round((x - X0) / dx))
             x = X0 + i * dx
             j = rnd.randrange(2, wall.M - 1)
@@ -761,75 +874,86 @@ class Crystals:
 
 
 class Swarm:
-    """Cells carried by the blood: each keeps a lane in the lumen and a span whose ends are off screen."""
+    """Cells carried by the blood. Each keeps a lane in the lumen, as a share of the lumen's radius, so
+    the lanes draw together through the narrowing. The ends of the stream are outside the picture."""
 
     def __init__(self, name, template, count, mat, seed, xa, xb, size_var, clear):
         self.tv, tf = template
         self.nv = len(self.tv)
-        self.clear = clear
+        self.clear, self.xa, self.xb = clear, xa, xb
         rnd = random.Random(seed)
-        self.cells, tint = [], []
+        m, th, f, wob, a0, k, size, axis, base, tint = ([] for _ in range(10))
         for _ in range(count):
-            span = (xb - xa) * (1.0 + 0.35 * rnd.random())
-            r = math.sqrt(rnd.random()) * (R_IN - 0.1)
-            self.cells.append({
-                'span': span,
-                'start': xa - (span - (xb - xa)) * rnd.random(),
-                'off': rnd.random() * span,
-                'th': TH_C + math.radians(50 + 260 * rnd.random()),
-                'r': r,
-                # Faster in the middle of the stream, as in laminar flow.
-                'n': FLOW + (1 if r < 0.34 else 0),
-                'wob': rnd.random() * 2 * math.pi,
-                'axis': Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))).normalized(),
-                'q0': Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))).normalized(),
-                'a0': rnd.random() * 2 * math.pi,
-                'k': rnd.choice((-1, 1)),
-                'size': 1.0 + size_var * (2 * rnd.random() - 1),
-            })
+            m.append(rnd.random())
+            th.append(TH_C + math.radians(50 + 260 * rnd.random()))
+            f.append(math.sqrt(rnd.random()))
+            wob.append(rnd.random() * 2 * math.pi)
+            a0.append(rnd.random() * 2 * math.pi)
+            k.append(rnd.choice((-1, 1)))
+            size.append(1.0 + size_var * (2 * rnd.random() - 1))
+            axis.append(tuple(Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))).normalized()))
+            q0 = Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))).normalized()
+            base.append(np.array(q0.to_track_quat('Z', 'Y').to_matrix()))
             tint += [rnd.random()] * self.nv
+        self.m, self.th, self.f, self.wob = (np.array(v) for v in (m, th, f, wob))
+        self.a0, self.k, self.size = (np.array(v, dtype=np.float64) for v in (a0, k, size))
+        self.v = 0.7 + 0.9 * (1.0 - self.f ** 2)       # faster in the middle of the stream, as in laminar flow
+        self.axis, self.base = np.array(axis), np.array(base)
+        ax = self.axis
+        zero = np.zeros(count)
+        self.K = np.stack([np.stack([zero, -ax[:, 2], ax[:, 1]], axis=1),
+                           np.stack([ax[:, 2], zero, -ax[:, 0]], axis=1),
+                           np.stack([-ax[:, 1], ax[:, 0], zero], axis=1)], axis=1)
         faces = [tuple(i + c * self.nv for i in f) for c in range(count) for f in tf]
         me = make_mesh(name, np.zeros((count * self.nv, 3)), faces, {'tint': tint})
         self.ob = add_obj(name, me, [mat], moving=True)
 
-    def update(self, pr, t, xc, squeeze, obstacle):
-        nv, clear = self.nv, self.clear
-        out = np.empty((len(self.cells) * nv, 3))
-        tw = 2 * math.pi * t / DUR
-        for i, c in enumerate(self.cells):
-            s_along = (c['off'] + c['span'] * pr * c['n']) % c['span']
-            x = c['start'] + s_along
-            edge = min(s_along, c['span'] - s_along)
-            scale = c['size'] * smooth(min(1.0, edge / 0.8))
+    def update(self, way, t, xc, squeeze, obstacle, wall, gx, cdf):
+        """way: how far the stream has moved; (gx, cdf): where the cells are along the vessel now, as the
+        share of them upstream of each station; obstacle(x): radius of the catheter at stations x."""
+        m = np.mod(self.m + self.v * way / (self.xb - self.xa), 1.0)
+        x = np.interp(m, cdf, gx)
+        scale = self.size * smooth_np(np.minimum(x - self.xa, self.xb - x) / 0.8)
+        if squeeze > 0.0:
+            # The inflating balloon displaces the blood: cells bunch up beyond both ends.
             u = x - xc
-            if squeeze > 0.0 and abs(u) < ZL + ZW:
-                # The inflating balloon displaces the blood: cells bunch up beyond both ends.
-                x = xc + math.copysign(squeeze * ZL + abs(u) * (ZL + ZW - squeeze * ZL) / (ZL + ZW), u)
-            T, N, B = pframe(center, x)
-            r = c['r'] + 0.03 * math.sin(2 * tw + c['wob'])
-            p = center(x) + r * dvec(N, B, c['th'] + 0.15 * math.sin(tw + c['wob']))
-            q = cpath(x)
-            w = p - q
-            w -= w.dot(T) * T
-            need = obstacle(x) + clear
-            if w.length < need:
-                w = (w.normalized() if w.length > 1e-6 else dvec(N, B, c['th'])) * need
-                p = q + w
-            v = p - center(x)
-            v -= v.dot(T) * T
-            thp = math.atan2(v.dot(B), v.dot(N))
-            rmax = r_inner(x, thp) - clear
-            if v.length > rmax:
-                p = center(x) + v.normalized() * max(rmax, 0.0)
-            w = p - q
-            w -= w.dot(T) * T
-            deficit = need - w.length
-            if deficit > 0:
-                scale *= max(0.0, 1.0 - deficit / clear)
-            turn = c['a0'] + 2 * math.pi * c['k'] * pr * c['n'] + 0.5 * math.sin(tw + c['wob'])
-            R = np.array((Quaternion(c['axis'], turn) @ c['q0'].to_track_quat('Z', 'Y')).to_matrix())
-            out[i * nv:(i + 1) * nv] = (self.tv @ R.T) * scale + np.array(p)
-        set_coords(self.ob, out)
+            au = np.abs(u)
+            x = np.where(au < ZL + ZW,
+                         xc + np.where(u < 0, -1.0, 1.0) * (squeeze * ZL + au * (ZL + ZW - squeeze * ZL) / (ZL + ZW)), x)
+        C, T, N, B = frames_np(x)
+        th = self.th + 0.15 * np.sin(2 * math.pi * t / 5.0 + self.wob)
+        d = np.cos(th)[:, None] * N + np.sin(th)[:, None] * B
+        r = self.f * np.maximum(wall.radius_at(x, th) - 0.1, 0.02) * (1.0 + 0.05 * np.sin(2 * math.pi * t / 3.1 + self.wob))
+        p = C + r[:, None] * d
+        q = C + (OFF_AMP * STATE['off'] * np.exp(-((x - X_LES) / SIG) ** 2))[:, None] \
+            * (math.cos(TH_C) * N + math.sin(TH_C) * B)
+
+        def across(a):
+            w = a - q
+            w -= (w * T).sum(1)[:, None] * T
+            return w, np.linalg.norm(w, axis=1)
+
+        # Keep clear of the catheter and the wire ...
+        need = obstacle(x) + self.clear
+        w, wl = across(p)
+        wdir = np.where((wl > 1e-6)[:, None], w / np.maximum(wl, 1e-6)[:, None], d)
+        p = np.where((wl < need)[:, None], q + wdir * need[:, None], p)
+        # ... and inside the lumen as it is now.
+        v = p - C
+        v -= (v * T).sum(1)[:, None] * T
+        vl = np.linalg.norm(v, axis=1)
+        rmax = np.maximum(wall.radius_at(x, np.arctan2((v * B).sum(1), (v * N).sum(1))) - self.clear, 0.0)
+        p = np.where((vl > rmax)[:, None], C + v / np.maximum(vl, 1e-9)[:, None] * rmax[:, None], p)
+        # A cell with no room left between the two is squeezed out of sight.
+        w, wl = across(p)
+        scale = scale * np.clip(1.0 - (need - wl) / self.clear, 0.0, 1.0)
+
+        # Cells tumble as they travel and rock a little where they stand.
+        turn = self.a0 + self.k * 0.45 * self.v * way + 0.5 * np.sin(2 * math.pi * t / 2.7 + self.wob)
+        ct, st = np.cos(turn)[:, None, None], np.sin(turn)[:, None, None]
+        R = (ct * np.eye(3) + (1 - ct) * self.axis[:, :, None] * self.axis[:, None, :] + st * self.K) @ self.base
+        out = np.einsum('vk,njk->nvj', self.tv, R) * scale[:, None, None] + p[:, None, :]
+        set_coords(self.ob, out.reshape(-1, 3))
 
 
 # ---------------------------------------------------------------- scene
@@ -841,15 +965,15 @@ def setup():
     sc.render.engine = 'CYCLES'
     try:
         cp = bpy.context.preferences.addons['cycles'].preferences
-        cp.compute_device_type = 'METAL'
-        if hasattr(cp, 'refresh_devices'):
-            cp.refresh_devices()
-        else:
-            cp.get_devices()
-        for d in cp.devices:
-            d.use = d.type == 'METAL'
+        cp.compute_device_type = DEVICE
+        # Ask for this device type only. Listing every type also loads the drivers of the types that
+        # are not used, and a broken one of those (Intel's, on a Linux machine without an Intel GPU)
+        # takes Blender down with it.
+        found = cp.get_devices_for_type(DEVICE)
+        for d in found:
+            d.use = d.type == DEVICE
         sc.cycles.device = 'GPU'
-        print('devices', [(d.name, d.type, d.use) for d in cp.devices])
+        print('devices', [(d.name, d.type, d.use) for d in found])
     except Exception as e:
         print('GPU setup failed', e)
     sc.cycles.samples = SAMPLES
@@ -916,7 +1040,9 @@ def add_area(name, loc, target, size, energy, color, spread=180.0):
 def main():
     t0 = time.time()
     sc = setup()
-    tgt = cpath(X_LES)
+    T0, N0, B0 = pframe(center, X_BAL)
+    e_cut = dvec(N0, B0, TH_C)
+    tgt = center(X_BAL) + 0.17 * e_cut       # what the camera and the lamps aim at: the middle of the lumen
 
     m_balloon = mat_balloon()
     m_shaft = mat_simple('shaft', base=(0.012, 0.05, 0.19), rough=0.25, coat=0.8, coat_r=0.05, sss=0.2,
@@ -965,9 +1091,7 @@ def main():
         box.data.materials.append(hm)
         sc.cycles.volume_bounces = 0
 
-    T0, N0, B0 = pframe(center, X_LES)
-    e_cut = dvec(N0, B0, TH_C)
-    f_wall, f_balloon = farg('--fwall', '-0.4'), farg('--fball', '0.42')
+    f_wall, f_balloon, f_open = farg('--fwall', '-0.4'), farg('--fball', '0.42'), farg('--fopen', '-0.75')
 
     def place_camera(t):
         ph = 2 * math.pi * t / DUR
@@ -977,9 +1101,10 @@ def main():
         off = Vector((math.cos(el) * math.sin(az), -math.cos(el) * math.cos(az), math.sin(el))) * dist
         cam.location = tgt + off
         cam.rotation_euler = (-off).to_track_quat('-Z', 'Y').to_euler()
-        # Focus pull: on the wall while the vessel is empty, on the balloon while it works.
-        w = seg(t, 1.9, 3.1) - seg(t, 6.0, 7.4)
-        focus_pt = tgt + (f_wall + (f_balloon - f_wall) * w) * e_cut
+        # Focus pull: on the narrowing before treatment, on the balloon while it works, then on the opened wall.
+        f = f_wall + (f_balloon - f_wall) * seg(t, T_ADV[1] - 0.7, T_INF[0] + 0.5) \
+            + (f_open - f_balloon) * seg(t, T_DEF[0] + 0.4, T_OUT[0] + 1.0)
+        focus_pt = tgt + f * e_cut
         cam_data.dof.focus_distance = (focus_pt - cam.location).dot(-off.normalized())
 
     # Frame edges along the vessel over the whole loop: the balloon starts and ends outside the
@@ -987,50 +1112,60 @@ def main():
     def edge_x(t, side):
         place_camera(t)
         bpy.context.view_layer.update()
-        x = X_LES
+        x = X_BAL
         while X0 + 1 < x < X1 - 1:
             u = world_to_camera_view(sc, cam, cpath(x)).x
             if (side < 0 and u < -0.04) or (side > 0 and u > 1.04):
                 break
             x += 0.05 * side
         return x
-    probe = (0.0, 2.5, 5.0, 7.5, 8.6, 9.3, 9.99)
+    probe = [float(v) for v in np.linspace(-PRE, DUR, 9)]
     left = min(edge_x(t, -1) for t in probe)
     right = max(edge_x(t, 1) for t in probe)
     x_start = left - L_HALF - TIP - 0.4
     print('frame edges x', round(left, 2), round(right, 2), 'balloon start x', round(x_start, 2))
     # Where the inflated balloon sits in the frame (0..1 from the left and from the bottom): its two
     # ends and the ends of the coated working length. Used to fit the picture to the page layout.
-    place_camera(4.6)
+    place_camera(0.5 * (T_INF[1] + T_DEF[0]))
     bpy.context.view_layer.update()
     STATE['off'] = 1.0 - RECENTER
-    marks = (X_LES - LW / 2 - CONE, X_LES - LW / 2, X_LES, X_LES + LW / 2, X_LES + LW / 2 + CONE)
-    print('balloon in frame at 4.6 s (u,v):',
+    marks = (X_BAL - LW / 2 - CONE, X_BAL - LW / 2, X_BAL, X_BAL + LW / 2, X_BAL + LW / 2 + CONE)
+    print('balloon in frame while inflated (u,v):',
           '  '.join('%.3f,%.3f' % tuple(world_to_camera_view(sc, cam, cpath(x))[:2]) for x in marks))
     STATE['off'] = 1.0
 
     def infl_at(t):
-        return seg(t, 2.6, 3.6) - seg(t, 5.6, 6.4)
+        return seg(t, *T_INF) - seg(t, *T_DEF)
 
     def state(t):
-        xc = x_start + (X_LES - x_start) * (seg(t, 0.0, 2.6) - seg(t, 6.4, 8.6))
-        given = seg(t, 3.7, 5.3)                       # coating handed over to the wall
-        gone = seg(t, 7.9, 9.9)                        # drug taken up by the tissue
-        coat = 1.0 - 0.75 * given if t < 8.8 else 1.0  # the next loop starts with a fresh balloon
-        return xc, infl_at(t), given, gone, coat
+        xc = x_start + (X_BAL - x_start) * (seg(t, *T_ADV) - seg(t, *T_OUT))
+        # The tissue at the surface takes the drug up, then loses half of it again to the depth of the wall.
+        soak = seg(t, *T_SOAK) * (1.0 - 0.5 * seg(t, T_SOAK[1], DUR))
+        reach = 0.1 + 0.6 * seg(t, T_SOAK[0], DUR)
+        return xc, infl_at(t), seg(t, *T_GIVE), seg(t, *T_THIN), soak, reach
 
-    # Blood stops while the balloon blocks the lumen; progress over one loop is normalised so
-    # every cell returns to its starting place at the seam.
-    ts = np.linspace(0.0, DUR, 4001)
-    rate = np.array([max(0.0, 1.0 - 1.15 * infl_at(t)) for t in ts])
-    prog = np.concatenate([[0.0], np.cumsum((rate[1:] + rate[:-1]) * 0.5 * np.diff(ts))])
-    p_total = prog[-1]
+    # Blood. Before treatment the stream is slow, the cells crowd in front of the narrowing and few come
+    # through. It stops while the balloon closes the lumen, and runs freely once the balloon is down.
+    ts = np.linspace(-PRE - 0.5, DUR + 0.5, 4001)
+    rate = np.array([V_BEFORE * (1.0 - seg(t, T_INF[0], T_INF[0] + 0.8))
+                     + V_AFTER * seg(t, T_DEF[0] + 0.2, T_DEF[1] + 0.7) for t in ts])
+    way = np.concatenate([[0.0], np.cumsum((rate[1:] + rate[:-1]) * 0.5 * np.diff(ts))])
 
-    def progress(t):
-        k = math.floor(t / DUR)
-        return (float(np.interp(t - k * DUR, ts, prog)) + k * p_total) / p_total
+    def crowd_at(t):
+        # The inflating balloon pushes the crowd back up the vessel; the open lumen then lets it go.
+        return 1.0 - 0.55 * seg(t, *T_INF) - 0.45 * seg(t, T_DEF[0] + 0.2, T_DEF[1] + 1.2)
 
+    # Where the cells are along the vessel, as the share of them upstream of each station: evenly spread
+    # (cdf_even), or crowded in front of the narrowing and thin beyond it (cdf_crowd). The stream moves
+    # through either at the same rate, so the cells creep where they are crowded and are quick where few.
     xa, xb = left - 1.2, right + 1.2
+    gx = np.linspace(xa, xb, 1600)
+    x_pk = X_LES - 1.55 * SIG                # where the lumen starts to narrow: the crowd is densest here
+    dens = np.where(gx <= x_pk, 1.0 + (JAM - 1.0) * np.exp(-((gx - x_pk) / 1.6) ** 2),
+                    SPARSE + (JAM - SPARSE) * np.exp(-((gx - x_pk) / (0.75 * SIG)) ** 2))
+    cdf_crowd = np.concatenate([[0.0], np.cumsum((dens[1:] + dens[:-1]) * 0.5 * np.diff(gx))])
+    cdf_crowd /= cdf_crowd[-1]
+    cdf_even = (gx - xa) / (xb - xa)
     rbc = Swarm('rbc', disc_template(R_RBC), N_RBC, mat_rbc(), 5, xa, xb, 0.18, 0.05)
     plt = Swarm('platelet', disc_template(R_RBC * 0.3, 4, 10, False), N_PLT, mat_platelet(), 9, xa, xb, 0.4, 0.02)
 
@@ -1066,10 +1201,24 @@ def main():
 
     last = {'wire': None}
 
+    held = {}
+
+    def held_at(peak):
+        """The widening that stays once the balloon has been inflated to this share of its full size."""
+        if peak <= 0.0:
+            return None
+        key = round(peak, 4)
+        if key not in held:
+            held.clear()
+            held[key] = KEEP * wall.contact(X_BAL, R_FOLD + (R_INF - R_FOLD) * peak, 1.0 - RECENTER * peak)
+        return held[key]
+
     def update(t):
-        xc, infl, given, gone, coat = state(t)
-        STATE['off'] = 1.0 - RECENTER * infl
-        before = t < 5.6
+        xc, infl, given, thin, soak, reach = state(t)
+        peak = seg(t, *T_INF)                # the fullest the balloon has been so far
+        # The plaque pushes the catheter off-centre; the opened lumen lets it back most of the way.
+        STATE['off'] = 1.0 - RECENTER * max(infl, 0.75 * peak)
+        before = t < T_DEF[0]
         # Before inflation the balloon is wrapped in three wings; after deflation the wings hang loose.
         wrap = (1.0 - infl) if before else 0.0
         loose = 0.0 if before else (1.0 - infl)
@@ -1102,33 +1251,40 @@ def main():
             set_coords(parts['wire'], tube_coords(X0, X1, N_WIRE, 14, lambda x, th: 0.022))
             last['wire'] = key
 
-        push = wall.update(xc, rho * (1 + 0.3 * loose + 0.19 * wrap), STATE['off'])
+        push = wall.update(xc, rho * (1 + 0.3 * loose + 0.19 * wrap), STATE['off'], held_at(peak))
         crystals.update(push)
 
         def obstacle(x):
-            if x < xc - L_HALF:
-                return 0.1
-            if x <= xc + L_HALF:
-                return profile(x) * (1 + 0.2 * wrap + 0.3 * loose)
-            if x <= xc + L_HALF + TIP:
-                return R_NECK
-            return 0.022
+            """Radius of what lies on the catheter's axis at stations x: shaft, balloon, tip, or the wire alone."""
+            u = np.abs(x - xc)
+            body = np.where(u <= LW / 2, rho, rho + (R_NECK - rho) * smooth_np((u - LW / 2) / CONE))
+            body = body * (1 + 0.2 * wrap + 0.3 * loose)
+            return np.where(x < xc - L_HALF, 0.1,
+                            np.where(x <= xc + L_HALF, body, np.where(x <= xc + L_HALF + TIP, R_NECK, 0.022)))
 
-        pr = progress(t)
+        moved = float(np.interp(t, ts, way))
+        crowd = crowd_at(t)
+        cdf = (1.0 - crowd) * cdf_even + crowd * cdf_crowd
         squeeze = seg(infl, 0.3, 0.9)
-        rbc.update(pr, t, xc, squeeze, obstacle)
-        plt.update(pr, t, xc, squeeze, obstacle)
+        rbc.update(moved, t, xc, squeeze, obstacle, wall, gx, cdf)
+        plt.update(moved, t, xc, squeeze, obstacle, wall, gx, cdf)
 
-        m_balloon.node_tree.nodes['COAT'].outputs[0].default_value = coat
+        m_balloon.node_tree.nodes['COAT'].outputs[0].default_value = 1.0 - 0.75 * given
         dn = m_drug.node_tree.nodes
         dn['REVEAL'].outputs[0].default_value = given * 1.001
-        dn['FADE'].outputs[0].default_value = gone * 1.001
-        dn['GLOW'].outputs[0].default_value = farg('--glow', '0.06')
-        wall.ob.data.materials[1].node_tree.nodes['FILM'].outputs[0].default_value = given * (1.0 - gone)
+        dn['FADE'].outputs[0].default_value = 0.8 * thin
+        dn['GLOW'].outputs[0].default_value = farg('--glow', '0.2')
+        lumen = wall.ob.data.materials[1].node_tree.nodes
+        lumen['FILM'].outputs[0].default_value = given
+        lumen['THIN'].outputs[0].default_value = thin
+        lumen['SOAK'].outputs[0].default_value = soak
+        cut = wall.ob.data.materials[2].node_tree.nodes
+        cut['SOAK'].outputs[0].default_value = soak
+        cut['FRONT'].outputs[0].default_value = reach
         place_camera(t)
 
     def on_frame(scene, depsgraph=None):
-        update((scene.frame_current + scene.frame_subframe) / FPS)
+        update((scene.frame_current + scene.frame_subframe) / FPS - PRE)
 
     bpy.app.handlers.frame_change_pre.append(on_frame)
     sc.render.use_motion_blur = arg('--blur', '1') == '1'

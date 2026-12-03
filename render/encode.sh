@@ -15,8 +15,11 @@ LOOP="[0:v]format=gbrp16le,trim=end_frame=$((DUR * FPS)),setpts=PTS-STARTPTS[run
 [1:v]format=gbrp16le,trim=end_frame=${FIRST},setpts=PTS-STARTPTS[lead];\
 [run][lead]xfade=transition=fade:duration=${PRE}:offset=$((DUR - PRE))[loop]"
 # grade LABEL: the filters that turn the stream [LABEL] into [graded].
-# The glow is laid over the picture as a screen blend at 32%, written out as its formula. ffmpeg 8's own
-# screen mode overflows on 16-bit pictures: it returns grey shadows and false colours, without an error.
+# The glow is laid over the picture as a screen blend at 32%, written out as its formula. ffmpeg's own
+# screen mode multiplies two 16-bit values in a 32-bit integer, which overflows. What comes out depends on
+# the build, not on the version: the Linux builds of 8.0.1 and 9.1 return grey shadows and false colours,
+# without an error, and the Mac build of 9.1 returns the right picture. The formula gives the same pixels
+# on both.
 grade() {
   echo "[$1]format=gbrp16le,split=2[base][hl];\
 [hl]colorlevels=rimin=0.8:gimin=0.8:bimin=0.8,gblur=sigma=${SIGMA}[bloom];\

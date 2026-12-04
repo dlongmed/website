@@ -20,7 +20,7 @@ Source of the DLong MedTech, Inc. website, published with GitHub Pages from the 
 
 ## Content
 
-The page text is taken from the former dlongmedtech.com site. Two deliberate differences: on the home page, the "Vascular Simulation Technology" item uses the Technology Platform page's sentence for the same item, because the old home page had template placeholder text there; and the old contact form is replaced by the email address and phone number, because a static site cannot receive form submissions.
+The page text is taken from the former dlongmedtech.com site. Two deliberate differences: on the home page, the "Vascular Simulation Technology" item uses the Technology Platform page's sentence for the same item, because the old home page had template placeholder text there; and the old contact form is replaced by the phone number, because a static site cannot receive form submissions. The site shows no email address: a published address is harvested for spam, so one goes back only as a shared address such as info@, never a person's sign-in address.
 
 ## Domain
 

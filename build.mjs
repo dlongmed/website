@@ -25,6 +25,17 @@ const stamped = (name) => `${name}?v=${createHash('sha256').update(readFileSync(
 const CSS = stamped('styles.css');
 const JS = stamped('main.js');
 
+const SITE = 'https://dlongmed.com';
+const address = (file) => `${SITE}/${file === 'index.html' ? '' : file}`;
+const CARD = `${SITE}/img/share-card.jpg`;
+const CARD_ALT = 'A drug-coated balloon inflated inside a narrowed vessel, with the DLong MedTech logo';
+// The home page tells search engines who the company is, in the form they read.
+const ORG = JSON.stringify({
+  '@context': 'https://schema.org', '@type': 'Organization', name: 'DLong MedTech Inc.', url: `${SITE}/`,
+  logo: `${SITE}/img/logo.png`, foundingDate: '2024',
+  address: { '@type': 'PostalAddress', streetAddress: '15042 Parkway Loop, Ste. A', addressLocality: 'Tustin', addressRegion: 'CA', postalCode: '92780', addressCountry: 'US' },
+});
+
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 const current = (file, href) => (file === href ? ' aria-current="page"' : '');
 
@@ -58,12 +69,23 @@ function render(file, meta, body) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(meta.title)}</title>
 <meta name="description" content="${esc(meta.description)}">
+<link rel="canonical" href="${address(file)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DLong MedTech">
+<meta property="og:title" content="${esc(meta.title)}">
+<meta property="og:description" content="${esc(meta.description)}">
+<meta property="og:url" content="${address(file)}">
+<meta property="og:image" content="${CARD}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${CARD_ALT}">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#040b1a">
 <link rel="icon" type="image/png" href="img/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="${CSS}">
+<link rel="stylesheet" href="${CSS}">${file === 'index.html' ? `\n<script type="application/ld+json">${ORG}</script>` : ''}
 </head>
 <body>
 
@@ -126,3 +148,12 @@ for (const file of files) {
   writeFileSync(join(out, file), render(file, meta, text.slice(m[0].length)));
   console.log('built', file);
 }
+
+// What search engines read first: every page's address, and where that list is.
+writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${['index.html', ...files.filter((f) => f !== 'index.html')].map((f) => `  <url><loc>${address(f)}</loc></url>`).join('\n')}
+</urlset>
+`);
+writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
+console.log('built sitemap.xml, robots.txt');

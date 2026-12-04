@@ -25,3 +25,7 @@ The page text is taken from the former dlongmedtech.com site. Two deliberate dif
 ## Domain
 
 dlongmed.com is registered at Squarespace Domains. Its website records point to GitHub Pages: four A and four AAAA records for `@`, and `www` as a CNAME to `dlongmed.github.io`. `src/assets/CNAME` keeps the custom domain set on every build. The mail records (Google Workspace MX, SPF, DKIM, DMARC) and the verification TXT records in the same DNS zone belong to other services and must stay as they are.
+
+## Search
+
+`src/assets/google431fa7daf7fd68ea.html` proves to Google Search Console that the site belongs to the company. Keep it: the site stays verified only while the file is published.

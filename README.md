@@ -29,3 +29,7 @@ dlongmed.com is registered at Squarespace Domains. Its website records point to 
 ## Search
 
 `src/assets/google431fa7daf7fd68ea.html` proves to Google Search Console that the site belongs to the company. Keep it: the site stays verified only while the file is published.
+
+## Microsoft 365
+
+`src/assets/ms53222298.txt` proves to Microsoft 365 that the company owns dlongmed.com. It is only needed until the domain is verified there and can be removed afterwards.

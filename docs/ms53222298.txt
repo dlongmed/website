@@ -1,0 +1,5 @@
+﻿{
+  "Description": "Domain ownership verification file for Microsoft 365 - place in the website root",
+  "Domain": "dlongmed.com",
+  "Id": "614ebc03-5935-4531-a10a-bea5e937aa40"
+}
